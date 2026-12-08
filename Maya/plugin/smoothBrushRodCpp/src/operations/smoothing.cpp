@@ -1,284 +1,75 @@
 ﻿#include "operations/smoothing.hpp"
-
-#include <toolbox_stl/map.hpp>
+#include "operations/sparse_smoothing.hpp"
 #include <toolbox_mesh/mesh_utils.hpp>
 #include <toolbox_mesh/iterators/first_ring_it.hpp>
 #include <toolbox_maya/utils/progress_window.hpp>
-#include <animation/skinning/skinning_utils.hpp>
-
 #include <toolbox_maya/utils/sub_mesh.hpp>
-
 #include "data/rig.hpp"
-#include "sbr_utils.hpp"
 #include "sbr_settings.hpp"
 
-// =============================================================================
 namespace skin_brush {
-// =============================================================================
 
-static bool is_fixed_value(const std::vector<tbx::Vec2>& constraints, float v)
-{
-    for(Vec2 range : constraints) {
-        if(v >= range.x && v <= range.y)
-            return true;
-    }
-    return false;
-}
-
-// -----------------------------------------------------------------------------
-
-void init_per_edge_weights(
-        std::vector< std::vector<float> >& per_edge_weights,
-        Smoothing_type type,
-        const Rig& rig,
-        const Sub_mesh& sub_mesh
-        )
-{
-    per_edge_weights.resize( sub_mesh.size() );
-    const tbx_mesh::Mesh_topology& topo = rig.topo();
-
-    switch(type){
-    case(eEDGE_LENGTH):
-    {
-        int sub_index = 0;
-        for(unsigned vertex_i : sub_mesh)
-        {
-            Vec3 pos_i = rig.vertex(vertex_i);
-
-            unsigned nb_neigh = topo.nb_neighbors(vertex_i);
-            per_edge_weights[sub_index].resize(nb_neigh);
-
-            float total_length = 0.0f;
-            for(unsigned edge_j = 0; edge_j < nb_neigh; edge_j++)
-            {
-                int vertex_j = topo.neighbor_to(vertex_i, edge_j);
-                Vec3 pos_j = rig.vertex(vertex_j);
-
-                float len = (pos_i - pos_j).norm();
-                total_length += len;
-                per_edge_weights[sub_index][edge_j] = len;
-            }
-
-            for(unsigned edge_j = 0; edge_j < nb_neigh; edge_j++)
-            {
-                per_edge_weights[sub_index][edge_j] = total_length/per_edge_weights[sub_index][edge_j];
-            }
-            ++sub_index;
+// Preserve Phase 04's original coefficient formulas and neighbor order.
+// In particular, mixed mode's short-edge clamp differs from eEDGE_LENGTH.
+static void fill_edge_row(std::vector<float>& out, Smoothing_type type,
+                          const Rig& rig, int vertex,
+                          const std::vector<int>& ring) {
+    out.resize(ring.size());
+    if (type == eEDGE_LENGTH || (type == eMIXED_LINK && !rig.get_extra_vertex_links()[vertex].empty())) {
+        const Vec3 position = rig.vertex(vertex);
+        float total_length = 0.0f;
+        for (std::size_t j=0; j<ring.size(); ++j) {
+            float len = (position-rig.vertex(ring[j])).norm();
+            if (type == eMIXED_LINK && len < 1e-6f) len=1e-6f;
+            total_length += len;
+            out[j]=len;
         }
-    }break;
-    case(eCOTAN):
-    {
-        int sub_index = 0;
-        for(unsigned vertex_i : sub_mesh)
-        {
-            unsigned nb_neigh = topo.nb_neighbors(vertex_i);
-            per_edge_weights[sub_index].resize(nb_neigh);
-            float total_weights = 0.0f;
-            for(unsigned edge_j = 0; edge_j < nb_neigh; edge_j++)
-            {
-                float wij = mesh_utils::laplacian_cotan_weight(rig.geom(), rig.topo(), vertex_i, edge_j);
-
-                per_edge_weights[sub_index][edge_j] = wij;
-                total_weights += wij;
-            }
-
-            ++sub_index;
-        }
-    }break;
-    case(eMIXED_LINK):
-    {
-        First_ring_it augmented_ring( rig.get_augmented_first_ring() );
-
-        int sub_index = 0;
-        for(unsigned vertex_i : sub_mesh)
-        {
-            unsigned nb_neigh = augmented_ring.nb_neighbors(vertex_i);
-            per_edge_weights[sub_index].resize(nb_neigh);
-
-            if( rig.get_extra_vertex_links()[vertex_i].size() > 0)
-            {
-                Vec3 pos_i = rig.vertex(vertex_i);
-
-                float total_length = 0.0f;
-                for(unsigned edge_j = 0; edge_j < nb_neigh; edge_j++)
-                {
-                    int vertex_j = augmented_ring.neighbor_to(vertex_i, edge_j);
-                    Vec3 pos_j = rig.vertex(vertex_j);
-
-                    float len = (pos_i - pos_j).norm();
-
-                    if(len < 1e-6f ){
-                        len = 1e-6f;
-                        //mayaWarning(MString("Warning: very short edge length at vertex: ")+vertex_i+" you should weld that vertices for best results");
-                    }
-
-                    total_length += len;
-                    per_edge_weights[sub_index][edge_j] = len;
-
-                }
-
-                for(unsigned edge_j = 0; edge_j < nb_neigh; edge_j++)
-                {
-                    float len = per_edge_weights[sub_index][edge_j];
-                    per_edge_weights[sub_index][edge_j] = (total_length/len);
-                }
-            }
-            else
-            {
-                // Use cotan
-                for(unsigned edge_j = 0; edge_j < nb_neigh; edge_j++)
-                {
-                    float wij = mesh_utils::laplacian_cotan_weight(rig.geom(), rig.topo(), vertex_i, edge_j);
-                    per_edge_weights[sub_index][edge_j] = wij;
-                }
-
-            }
-            ++sub_index;
-        }
-    }break;
-    case(eUNIFORM):
-    default:
-    {
-        int sub_index = 0;
-        for(unsigned vertex_i : sub_mesh)
-        {
-            unsigned nb_neigh = topo.nb_neighbors(vertex_i);
-            per_edge_weights[sub_index].resize(nb_neigh);
-            for(unsigned edge_j = 0; edge_j < nb_neigh; edge_j++)
-                per_edge_weights[sub_index][edge_j] = 1.0f;
-
-            ++sub_index;
-        }
-    }break;
+        for (auto& value : out) value=total_length/value;
+    } else if (type == eCOTAN || type == eMIXED_LINK) {
+        for (std::size_t j=0; j<ring.size(); ++j)
+            out[j]=mesh_utils::laplacian_cotan_weight(rig.geom(),rig.topo(),vertex,static_cast<unsigned>(j));
+    } else {
+        std::fill(out.begin(),out.end(),1.0f);
     }
 }
 
-
-// -----------------------------------------------------------------------------
-
-/// @param[in,out] weights: skinning weights to be smoothed.
 void smooth_skin_weights_all_joints(std::vector<std::map<int, float> >& weights,
                                     const Rig& rig,
-                                    int nb_bones,                                    
                                     const std::vector<tbx::Vec2>& constraints,
                                     int max_influences,
                                     const std::vector<bool>& locked_joints,
                                     const Sub_mesh& sub_mesh,
-                                    Smoothing_type type)
-{
-    Progress_window window("Smoothing", 3+1);
-
-    //type = eEDGE_LENGTH;
-
-    float t = 1.0f;
-    if( type == eCOTAN || type == eMIXED_LINK)
-        t = t*0.9f; //< otherwise the convergence is not stable for cotan weights
-
-    //TODO instead of using the neighboors from the triangulated mesh use directly maya api to get neighboors from quads or other polys.
-
-    std::vector< std::vector<float> > per_edge_weights;
-    init_per_edge_weights(per_edge_weights, type, rig, sub_mesh);
-    window.add_progess();
-    First_ring_it first_ring( type == eMIXED_LINK ? rig.get_augmented_first_ring() : rig.topo().first_ring());
-
-    // ---------------------------------
-    // Diffuse weights:
-    // ---------------------------------
-
-    std::vector<std::map<int, float> > new_weights( sub_mesh.size() );
-    std::vector<float> per_bone_weight_sum(nb_bones, 0.0f);
-
-    for(int iter = 0; iter < 3; iter++)
-    {
-        if( window.is_canceled() )
-            break;
-        // For all vertices
-        int sub_index = 0;
-        for(unsigned vertex_i : sub_mesh)
-        {
-            tbx::fill(per_bone_weight_sum, 0.0f);
-
-            // For all vertices' neighborhoods sum the weight of each bone
-            unsigned nb_neigh = first_ring.nb_neighbors(vertex_i);
-            float sum_wij = 0.0f;
-            for(unsigned edge_j = 0; edge_j < nb_neigh; edge_j++)
-            {
-                int vertex_j = first_ring.neighbor_to(vertex_i, edge_j);
-
-                float wij = per_edge_weights[sub_index][edge_j];
-                sum_wij += wij;
-                for(const auto& elt : weights[vertex_j])
-                {
-                    per_bone_weight_sum[elt.first] += elt.second * wij;
-                }
-            }
-
-            const std::vector<bool>& is_joint_locked = locked_joints;
-
-            for(int j = 0; j < (int)per_bone_weight_sum.size(); j++)
-            {
-                float skin_weight = tbx::find(weights[vertex_i], j, 0.f);
-
-                if( !is_fixed_value(constraints, skin_weight) && !is_joint_locked[j])
-                {
-                    float new_weight = (per_bone_weight_sum[j] / sum_wij);
-                    skin_weight = skin_weight * (1.0f - t) + new_weight * t;
-                }
-
-                if(skin_weight > g_prune_threshold)
-                    new_weights[sub_index][j] = skin_weight;
-            }
-
-            if( max_influences >= 1 )
-            {
-                // Enforce max influence:
-                //size_t previous_size = weights[vertex_i].size();
-                size_t current_size  = new_weights[sub_index].size();
-                if( /*previous_size != current_size && */ current_size > max_influences)
-                    // Reset smoothing process because we reached max influences
-                    new_weights[sub_index] = weights[vertex_i];
-            }
-
-            ++sub_index;
-        }// END nb_vert
-
-        sub_index = 0;
-        for(unsigned v_idx : sub_mesh)
-        {
-
-            weights[v_idx].swap(new_weights[sub_index]);
-
-            new_weights[sub_index].clear();
-            ++sub_index;
-        }
-
-        window.add_progess();
-
-    }// END nb_iter
-
-    normalize_sub(weights, locked_joints, sub_mesh);
+                                    Smoothing_type type,
+                                    sparse_smoothing::Workspace* persistent) {
+    Progress_window window("Smoothing",4);
+    sparse_smoothing::Workspace temporary;
+    auto& workspace = persistent ? *persistent : temporary;
+    const First_ring_it first_ring(type == eMIXED_LINK ? rig.get_augmented_first_ring() : rig.topo().first_ring());
+    const auto write = sub_mesh.vertex_list();
+    const bool retain = persistent && workspace.coefficients.retain(write.size());
+    const unsigned mode = static_cast<unsigned>(type);
+    profile::Count hits=0, misses=0;
+    weight_constraints::Ranges ranges;
+    for (const auto& r : constraints) ranges.emplace_back(r.x,r.y);
+    const float t = type == eCOTAN || type == eMIXED_LINK ? 0.9f : 1.0f;
+    bool started=false;
+    // Only the phase-05 preparation stage is new. The solver still performs
+    // three Jacobi iterations and the Phase-04 constrained final projection.
+    sparse_smoothing::solve(weights,write,static_cast<int>(rig.skel().get_max_size_bones()),
+        locked_joints,ranges,max_influences,t,g_prune_threshold,workspace,
+        [&](int v) -> const std::vector<int>& { return first_ring.first_ring_at(v); },
+        [&](int v,std::size_t count) -> const std::vector<float>& {
+            bool hit=false;
+            const auto& result = workspace.coefficients.row(mode,v,count,retain,
+                [&](std::vector<float>& out) { fill_edge_row(out,type,rig,v,first_ring.first_ring_at(v)); },hit);
+            if (hit) ++hits; else ++misses;
+            return result;
+        },
+        [&]() { if (!started) { window.add_progess(); started=true; } return window.is_canceled(); },
+        [&]() { window.add_progess(); });
+    profile::set("smooth_edge_cache_hits",hits);
+    profile::set("smooth_edge_cache_misses",misses);
+    profile::set("smooth_edge_cache_rows",workspace.coefficients.size(mode));
 }
 
-// -----------------------------------------------------------------------------
-
-void smooth_skin_weights_all_joints(std::vector<std::map<int, float> >& weights,
-                                    const Rig& rig,                                    
-                                    const std::vector<tbx::Vec2>& constraints,
-                                    int max_influences,
-                                    const std::vector<bool>& locked_joints,
-                                    const Sub_mesh& sub_mesh,
-                                    Smoothing_type type)
-{
-    //Timer time1;
-    //time1.start();
-    smooth_skin_weights_all_joints(weights,
-                                   rig,
-                                   unsigned(rig.skel().get_max_size_bones()),                                   
-                                   constraints,
-                                   max_influences,
-                                   locked_joints,
-                                   sub_mesh,
-                                   type);
-}
-
-}// END skin_brush Namespace ========================================
+} // namespace skin_brush

@@ -5,6 +5,7 @@
 #include <map>
 
 #include <maya/MDagPath.h>
+#include <maya/MMatrix.h>
 #include <maya/MTransformationMatrix.h>
 
 #include <toolbox_maths/transfo.hpp>
@@ -71,13 +72,13 @@ private:
     /// _dag_paths[tbx::bone::Id]
     std::vector<MDagPath> _dag_paths;
 
-    /// Global transformation associated to the ith bone (sparse array)
-    /// at the time the skeleton was loaded (usually in bind pose)
-    /// _bind_transfos[tbx::bone::Id] == joint global transfo / inclusiveMatrix
+    /// Global reference transformation associated to the ith bone (sparse array).
+    /// Automatic mode reads inverse bindPreMatrix; manual mode captures the live pose.
     std::vector<tbx::Transfo> _bind_global;
 
-    /// Initial pose at the time the skeleton was loaded (usually in bind pose)
+    /// Initial pose at the time the skeleton was loaded (manual capture only).
     std::vector<MTransformationMatrix> _initial_pose;
+    bool _automatic_reference = false;
 
     /// Skin cluster from which we generated this skeleton
     MObject _src_skin_cluster;
@@ -101,6 +102,12 @@ public:
     /// Otherwise you will extract the current pose.
     ///
     void load(MObject skin_cluster_node);
+
+    // Build a virtual reference skeleton without querying live joint matrices.
+    // Keys are skinCluster logical influence indices, not physical positions.
+    void load_bind_reference(MObject skin_cluster_node,
+                             const std::map<unsigned, MMatrix>& bind_world);
+    bool automatic_reference() const { return _automatic_reference; }
 
     // -------------------------------------------------------------------------
     ///@name Accessors
@@ -128,7 +135,7 @@ public:
 
     const tbx::Bone& bone(tbx::bone::Id bone_id) const;
 
-    /// Initial pose at the time the skeleton was loaded (usually in bind pose)
+    /// Initial pose at the time the skeleton was loaded (manual capture only).
     MTransformationMatrix get_initial_pose(tbx::bone::Id bone_id) const;
 
     /// @return W_j joint current animated position (world position)

@@ -1,4 +1,6 @@
 ﻿#include "data/build_examples.hpp"
+#include "sbr_profile.hpp"
+#include <random>
 
 #include <deque>
 #include <set>
@@ -42,6 +44,10 @@ void Build_examples::add_random_pose_all_joints(
 {
     mayaAssert( _skel != nullptr);
 
+    // Deterministic examples only for an explicitly seeded profiling session.
+    const int seed = profile::pose_seed();
+    std::unique_ptr<std::mt19937> benchmark_rng;
+    if (seed >= 0) benchmark_rng.reset(new std::mt19937(static_cast<unsigned>(seed)));
     float rad_angle = tbx::to_radian(degree_angle);
     // This list must be in the same order as in "Transformation_increment"
     std::vector<tbx::Transfo> motions = {
@@ -97,7 +103,7 @@ void Build_examples::add_random_pose_all_joints(
             int res = 0;
             int nb_options = int(increment_list.size());
             if( nb_options > 1){
-                res = std::rand() % int(nb_options);
+                res = benchmark_rng ? int((*benchmark_rng)() % unsigned(nb_options)) : std::rand() % int(nb_options);
             }
 
             transfos[bone.id()] = increment_list[res];
@@ -141,7 +147,16 @@ void Build_examples::build_ex_for_arap_optimization(Build_examples& ex)
 {
     ex.clear();
     ex.add_rest_pose();
-    std::vector<bone::Id> ignore_list = get_bone_without_influence(*(ex._skel), g_prune_threshold);
+    // Same ignore list/order as the old per-bone full-mesh search, but one
+    // sparse pass over the weights on cold pose initialization.
+    std::vector<bool> active(ex._skel->get_max_size_bones(), false);
+    for (const auto& row : ex._skel->_weights)
+        for (const auto& p : row)
+            if (p.first >= 0 && static_cast<std::size_t>(p.first) < active.size() && p.second > g_prune_threshold)
+                active[p.first] = true;
+    std::vector<bone::Id> ignore_list;
+    for (const auto& bone : *ex._skel)
+        if (!active[bone.id()]) ignore_list.push_back(bone.id());
     ex.add_random_pose_all_joints(15, 22.0f, ignore_list);
     ex.build_deformers();
 }
@@ -245,7 +260,7 @@ void Build_examples::build_deformers(const Maya_mesh* mesh)
         _list_deformers_per_example.resize( _list_examples.size() );
         for(unsigned i = 0; i < _list_examples.size(); ++i)
         {
-            Uptr<Skin_deformer> dfm( new Skin_deformer(*_skel, *_mesh) );
+            Uptr<Skin_deformer> dfm( new Skin_deformer(*_skel, *_mesh, true /*reference_only*/) );
             const std::vector<tbx::Transfo>& local_pose = _list_examples[i];
             for(const tbx::Bone& bone : *_skel)
             {

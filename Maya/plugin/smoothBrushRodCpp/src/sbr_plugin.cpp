@@ -6,6 +6,8 @@
 //// -----------------------------------------------------------------------------
 
 #include "sbr_settings.hpp"
+#include "sbr_profile.hpp"
+#include "sbr_parallel.hpp"
 #include "maya_nodes/node_swe_cache.hpp"
 #include "maya_commands/cmd_swe_brush.hpp"
 #include "maya_commands/cmd_swe_cache_manager.hpp"
@@ -45,21 +47,30 @@ MStatus initializePlugin(MObject obj)
             MGlobal::displayWarning("SWE: DEBUG MODE ON");
 
         MFnPlugin plugin(obj, "Rodolphe Vaillant", "1.0.0", "Any", &status);
-        mayaCheck(status);        
-
-        // ------------------
-        // Setup Nodes
-        // ------------------
-
-        mayaCheck(plugin.registerNode(Node_swe_cache::_s_name, Node_swe_cache::_s_id,
-                                      Node_swe_cache::creator, Node_swe_cache::initialize, Node_swe_cache::_s_type));
-
-        // ------------------
-        // Setup commands
-        // ------------------
-
-        mayaCheck(plugin.registerCommand(Cmd_swe_brush::_s_name, Cmd_swe_brush::creator));
-        mayaCheck(plugin.registerCommand(Cmd_swe_cache_manager::_s_name, Cmd_swe_cache_manager::creator));
+        if (!status) return status;
+        // Keep this registration for loading legacy scenes only.
+        status = plugin.registerNode(Legacy_swe_cache_node::_s_name, Legacy_swe_cache_node::_s_id,
+                                    Legacy_swe_cache_node::creator, Legacy_swe_cache_node::initialize,
+                                    Legacy_swe_cache_node::_s_type);
+        if (!status) return status;
+        status = plugin.registerCommand(Cmd_swe_brush::_s_name, Cmd_swe_brush::creator);
+        if (!status) {
+            plugin.deregisterNode(Legacy_swe_cache_node::_s_id);
+            return status;
+        }
+        status = plugin.registerCommand(Cmd_swe_cache_manager::_s_name, Cmd_swe_cache_manager::creator);
+        if (!status) {
+            plugin.deregisterCommand(Cmd_swe_brush::_s_name);
+            plugin.deregisterNode(Legacy_swe_cache_node::_s_id);
+            return status;
+        }
+        status = Node_swe_cache::initialize_registry();
+        if (!status) {
+            plugin.deregisterCommand(Cmd_swe_cache_manager::_s_name);
+            plugin.deregisterCommand(Cmd_swe_brush::_s_name);
+            plugin.deregisterNode(Legacy_swe_cache_node::_s_id);
+            return status;
+        }
 
     }
     catch (std::exception& e) {
@@ -80,13 +91,31 @@ MStatus uninitializePlugin(MObject obj)
 
     try {
         MFnPlugin plugin(obj);
+        // Stop callbacks before deregistering anything. Never use a forced unload.
+        // Synchronous jobs have finished; join idle workers before unloading code.
+        parallel::shutdown();
+        MStatus status = Node_swe_cache::shutdown_registry();
+        if (!status) return status;
+        status = plugin.deregisterCommand(Cmd_swe_cache_manager::_s_name);
+        if (!status) {
+            Node_swe_cache::initialize_registry();
+            return status;
+        }
+        status = plugin.deregisterCommand(Cmd_swe_brush::_s_name);
+        if (!status) {
+            plugin.registerCommand(Cmd_swe_cache_manager::_s_name, Cmd_swe_cache_manager::creator);
+            Node_swe_cache::initialize_registry();
+            return status;
+        }
+        status = plugin.deregisterNode(Legacy_swe_cache_node::_s_id);
+        if (!status) {
+            plugin.registerCommand(Cmd_swe_brush::_s_name, Cmd_swe_brush::creator);
+            plugin.registerCommand(Cmd_swe_cache_manager::_s_name, Cmd_swe_cache_manager::creator);
+            Node_swe_cache::initialize_registry();
+            return status;
+        }
+        profile::configure(false);
 
-        /// **!! WARNING !!**:
-        /// it is important to deregister node/commands/data/...
-        /// in *REVERSE* order as they were registered.        
-        mayaCheck(plugin.deregisterCommand(Cmd_swe_cache_manager::_s_name));
-        mayaCheck(plugin.deregisterCommand(Cmd_swe_brush::_s_name));
-        mayaCheck(plugin.deregisterNode(Node_swe_cache::_s_id));
     }
     catch (std::exception& e) {
         maya_print_error(e);

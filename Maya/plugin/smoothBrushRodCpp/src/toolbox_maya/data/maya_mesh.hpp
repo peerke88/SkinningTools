@@ -55,6 +55,10 @@ public:
     void load( MObject mesh_node,
                const MMatrix& mesh_transformation);
 
+    // Read mesh data from a skinCluster input plug. Unlike the legacy load()
+    // this supports non-DAG kMeshData/kMeshGeom and checks errors in Release.
+    inline void load_bind_reference(MObject mesh_data, const MMatrix& bind_geometry);
+
     /// @brief Loads geom and normals
     /// @param mesh_transformation : the extracted vertex will be transformed
     /// by this matrix (we typically use tbx_maya::world_mmatrix(mesh_node))
@@ -65,7 +69,7 @@ public:
 
     /// add into the scene a mesh dag node (created from 'mesh')
     /// @return transform if no parent_owner specified otherwise shape.
-    /// @warning for some reasons quite slow prefer duplicating meshes with
+    /// @warning for some reasons quite slow prefer duplicating meshes instead
     /// @code
     ///     new_mesh = copy(source_mesh);
     ///     set_points(new_mesh, this->geom->_vertices);
@@ -74,7 +78,7 @@ public:
     /// @endcode
     static MObject add_maya_dag_mesh( const Maya_mesh& mesh);
 
-    //static void assign_material_to(MObject mesh, const std::string& material_name = ("Blinn") );
+    //static void assign_material_to(MObject mesh, const std::string& material_name = ("blinn") );
 
     // -------------------------------------------------------------------------
     ///@name Accessors(shortcuts)

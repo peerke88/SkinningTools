@@ -1,4 +1,6 @@
 ﻿#include "data/rig.hpp"
+#include "sbr_profile.hpp"
+#include <stdexcept>
 
 #include <animation/skinning/skinning_utils.hpp>
 #include <toolbox_maya/utils/progress_window.hpp>
@@ -139,6 +141,7 @@ bool Rig::is_within_same_cluster(const std::vector<bone::Id>& rigid_partitions,
 {
     bone::Id bone_i = rigid_partitions[vert_i];
     bone::Id bone_j = rigid_partitions[vert_j];
+    if (bone_i < 0 || bone_j < 0) return false;
 
              // Adjacent bone
     return ( skel().parent(bone_i) == bone_j ||
@@ -179,6 +182,8 @@ void Rig::compute_extra_links(
         std::vector< std::vector< tbx_mesh::Vert_idx > >& weld_list,
         float radius) const
 {
+    profile::Stage stage("volume.compute_links");
+    profile::set("volume_link_vertices", nb_vertices());
     extra_vertex_links.  clear();
     extra_vertex_links.  resize( nb_vertices() );
 
@@ -196,7 +201,7 @@ void Rig::compute_extra_links(
     // Compute rigid partitions:
     std::vector<bone::Id> rigid_partitions( skel()._weights.size() );
     for(unsigned vidx = 0; vidx < nb_vertices(); ++vidx){
-        int max = anim::find_max_index(skel()._weights[vidx]);
+        int max = skel()._weights[vidx].empty() ? -1 : anim::find_max_index(skel()._weights[vidx]);
         rigid_partitions[vidx] = max;
     }
 
@@ -205,8 +210,12 @@ void Rig::compute_extra_links(
     Progress_window window("Compute extra edge links", nb_vertices());
     for(unsigned vert_i = 0; vert_i < nb_vertices(); ++vert_i)
     {
-        if( window.is_canceled() ){
-            break;
+        if (window.is_canceled()) {
+            // These arrays are lazily cached. Never advertise a partial graph.
+            extra_vertex_links.clear(); augmented_first_ring.clear();
+            weld_source_vertex.clear(); weld_list.clear();
+            _augmented_per_edge_weights.clear();
+            throw std::runtime_error("SBR: volume link initialization cancelled");
         }
 
         const Vec3 pos_i = geom().vertex( vert_i );
@@ -373,6 +382,7 @@ Rig::get_augmented_first_ring() const
 void Rig::compute_augmented_weights(
         const std::vector< std::vector<tbx_mesh::Vert_idx> >& augmented_first_ring) const
 {
+    profile::Stage stage("volume.edge_coefficients");
     _augmented_per_edge_weights.resize( nb_vertices() );
     for(unsigned vert_i = 0; vert_i < nb_vertices(); ++vert_i)
     {

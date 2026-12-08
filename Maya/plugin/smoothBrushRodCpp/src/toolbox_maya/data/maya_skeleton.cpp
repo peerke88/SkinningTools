@@ -13,9 +13,14 @@
 #include "toolbox_maya/utils/find_node.hpp"
 #include <toolbox_maya/utils/maya_attributes.hpp>
 #include "toolbox_maya/data/maya_skin_weights.hpp"
+#include "toolbox_maya/utils/type_conversion.hpp"
 // -----
 #include <maya/MFnSkinCluster.h>
+#include <maya/MFnDagNode.h>
 #include <maya/MDagPathArray.h>
+#include <limits>
+#include <stdexcept>
+#include <cmath>
 
 using namespace tbx;
 
@@ -83,7 +88,7 @@ tbx::bone::Id Maya_skeleton::compute_parent( tbx::bone::Id bone_id ) const
 bone::Id Maya_skeleton::rec_find_root(bone::Id id, std::vector<bool>& visited) const
 {
     visited[id] = true;
-    bone::Id parent = compute_parent(id);
+    bone::Id parent = _parents[id];
     if( parent > -1){
         return rec_find_root(parent, visited);
     } else {
@@ -103,7 +108,6 @@ std::vector<bone::Id> Maya_skeleton::compute_root_joints() const
             tbx::push_unique( root_joints, rec_find_root(bone.id(), visited));
         }
     }
-
     return root_joints;
 }
 
@@ -140,6 +144,7 @@ const tbx::Bone& Maya_skeleton::bone(tbx::bone::Id bone_id) const
 Transfo Maya_skeleton::get_bind_global(tbx::bone::Id bone_id) const
 {
     mayaAssert(bone_id > -1 && bone_id < _bones.size());
+    mayaAssert(_bones[bone_id].id() > -1);
     return _bind_global[bone_id];
 }
 
@@ -148,8 +153,9 @@ Transfo Maya_skeleton::get_bind_global(tbx::bone::Id bone_id) const
 Transfo Maya_skeleton::get_bind_local(bone::Id bone_id) const
 {
     mayaAssert(bone_id > -1 && bone_id < _bones.size());
+    mayaAssert(_bones[bone_id].id() > -1);
     Transfo bind_lcl;
-    bone::Id parent_id = compute_parent(bone_id);
+    bone::Id parent_id = _parents[bone_id];
 
     if(parent_id == -1)
         //FIXME: parent_id == -1 only means there is no influencing object, it does not mean there is no parent.
@@ -281,6 +287,7 @@ void Maya_skeleton::clear()
     _dag_paths.clear();
     _bind_global.clear();
     _initial_pose.clear();
+    _automatic_reference = false;
 }
 
 // -----------------------------------------------------------------------------
@@ -306,6 +313,8 @@ static int max_influence_obj_index(const MDagPathArray& influence_objs,
 
 MTransformationMatrix Maya_skeleton::get_initial_pose(tbx::bone::Id bone_id) const
 {
+    if (_automatic_reference)
+        throw std::runtime_error("SBR: automatic reference has no authored Maya joint channels to restore");
     mayaAssert(bone_id > -1 && bone_id < _bones.size());
     mayaAssert(_bones[bone_id].id() > -1);
     return _initial_pose[bone_id];
@@ -367,6 +376,82 @@ void Maya_skeleton::load(MObject skin_cluster_node)
 
     //skin_weights::get_all_through_mfnskincluster(_src_skin_cluster, _weights);
     skin_weights::get_all_through_mplug(_src_skin_cluster, _weights);
+}
+
+// -----------------------------------------------------------------------------
+// Automatic reference skeleton. Use only DAG relationships and supplied matrices;
+// all geometric and kinematic information is computed in bind space.
+void Maya_skeleton::load_bind_reference(MObject skin_cluster_node,
+                                         const std::map<unsigned, MMatrix>& bind_world)
+{
+    auto require = [](const MStatus& s) {
+        if (s != MS::kSuccess) throw std::runtime_error(s.errorString().asChar());
+    };
+    MStatus status;
+    MFnSkinCluster skin(skin_cluster_node, &status); require(status);
+    MDagPathArray paths;
+    skin.influenceObjects(paths, &status); require(status);
+    if (!paths.length() || paths.length() != bind_world.size() ||
+        bind_world.rbegin()->first >= static_cast<unsigned>((std::numeric_limits<int>::max)()))
+        throw std::runtime_error("SBR: invalid automatic reference influence layout");
+
+    init(static_cast<int>(bind_world.rbegin()->first + 1));
+    _src_skin_cluster = skin_cluster_node;
+    _automatic_reference = true;
+    std::map<unsigned, MDagPath> active_paths;
+    for (unsigned i = 0; i < paths.length(); ++i) {
+        const unsigned index = skin.indexForInfluenceObject(paths[i], &status); require(status);
+        const auto matrix = bind_world.find(index);
+        if (matrix == bind_world.end() || !active_paths.emplace(index, paths[i]).second)
+            throw std::runtime_error("SBR: missing or duplicate logical bind matrix");
+        _dag_paths[index] = paths[i];
+        _bind_global[index] = to_transfo(matrix->second); // Maya row-vector -> toolbox column-vector
+    }
+
+    // Collapse non-influencing joints/groups into the nearest influencing
+    // ancestor. No live transform of an omitted joint is needed: the relative
+    // reference transform is derived from the two stored world bind matrices.
+    for (const auto& item : active_paths) {
+        const auto index = item.first;
+        MDagPath ancestor = item.second;
+        while (ancestor.length() > 1) {
+            require(ancestor.pop());
+            int id = -1;
+            for (const auto& candidate : active_paths) {
+                if (ancestor == candidate.second) { id = static_cast<int>(candidate.first); break; }
+            }
+            if (id >= 0) {
+                _parents[index] = id;
+                _sons[id].push_back(static_cast<int>(index));
+                break;
+            }
+        }
+    }
+    for (const auto& item : active_paths) {
+        const unsigned index = item.first;
+        const auto& matrix = _bind_global[index];
+        Point3 start(matrix.get_translation());
+        Vec3 axis = matrix.x();
+        // The bind matrix has already been validated; avoid zero-length bones
+        // even for coincident joints or symmetric child positions.
+        if (!(axis.norm() > 1e-8f)) axis = Vec3::unit_x();
+        Point3 end = start + axis.normalized();
+        if (!_sons[index].empty()) {
+            Point3 avg(0.0f);
+            for (auto child : _sons[index]) avg += Point3(_bind_global[child].get_translation());
+            avg = avg / static_cast<float>(_sons[index].size());
+            if ((avg - start).norm() > 1e-8f) end = avg;
+        }
+        const auto role = _parents[index] < 0 ? bone::Role::eROOT :
+            (_sons[index].empty() ? bone::Role::eLEAF : bone::Role::eINTERNAL);
+        _bones[index] = tbx::Bone(start, end, static_cast<int>(index), role);
+    }
+    skin_weights::get_all_through_mplug(_src_skin_cluster, _weights);
+    // Don't allow stale/non-influence IDs to index sparse holes in the solver.
+    for (const auto& row : _weights)
+        for (const auto& value : row)
+            if (value.first < 0 || !active_paths.count(static_cast<unsigned>(value.first)))
+                throw std::runtime_error("SBR: weight references a missing influence");
 }
 
 }// END tbx_maya Namespace =====================================================

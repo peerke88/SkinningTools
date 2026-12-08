@@ -1,88 +1,44 @@
 #pragma once
-
 #include <maya/MPxCommand.h>
 #include <toolbox_maths/vector2.hpp>
 #include "maya_nodes/node_swe_cache.hpp"
+#include "maya_commands/brush_weight_snapshot.hpp"
+#include "data/brush_strength.hpp"
+#include "data/weight_constraints.hpp"
 
-// =============================================================================
 namespace skin_brush {
-// =============================================================================
-
-/**
- * @brief Maya command "SBR_brush".
-*/
 class Cmd_swe_brush : public MPxCommand {
 public:
-
     static char _s_name[];
     static void* creator() { return new Cmd_swe_brush(); }
-
-    Cmd_swe_brush() :
-        _action(eUndef),        
-        _cache(nullptr),        
-        _flood(false),
-        _extra_links(false),
-        _radius_extra_links(0.0f),
-        _max_influences(0)
-    { }
-
-    virtual ~Cmd_swe_brush() { }
-
-    // -------------------------------------------------------------------------
-    /// @name MPxCommand overrides
-    // -------------------------------------------------------------------------
-    ///@{
-    MStatus doIt( const MArgList& ) final;
-    MStatus redoIt();
-    MStatus undoIt();
-    bool isUndoable() const final {
-        // Can't undo build cache
-        return _action != eBuildCache;
-    }
-    ///@}
-
-    // -------------------------------------------------------------------------
-    /// @name
-    // -------------------------------------------------------------------------
+    Cmd_swe_brush() : _action(eUndef), _flood(false), _extra_links(false),
+        _radius_extra_links(0.0f), _max_influences(-1), _has_result(false) {}
+    ~Cmd_swe_brush() override = default;
+    MStatus doIt(const MArgList&) final;
+    MStatus redoIt() override;
+    MStatus undoIt() override;
+    bool isUndoable() const final { return _has_result; }
 private:
-
-    enum Action_e {
-        eSmooth,
-        eRelax,
-        eBuildCache,
-        eUndef
-    };
-
+    enum Action_e { eSmooth, eRelax, eBuildCache, eUndef };
+    MStatus solve_and_apply(Node_swe_cache& cache, const Sub_mesh& sub_mesh,
+                            const std::vector<std::pair<int,int>>& weld_plan,
+                            const brush_strength::Values& strengths, int relax_iterations);
+    MStatus restore_snapshot(const BrushWeightSnapshot::Rows& target,
+                             const BrushWeightSnapshot::Rows& rollback);
     Action_e _action;
     MString _skin_cluster_name;
     MObject _skin_cluster;
-
-    Sub_mesh _sub_mesh;
-    // Original weights for undo
-    std::vector< std::map<tbx::bone::Id, float> > _original_weights;    
-
-    std::vector<int> _vertex_selection;
-
     MString _brush_context;
-
-    // Smoothing    
     std::vector<tbx::Vec2> _constraints;
-
-    Node_swe_cache* _cache;
-
-    /// when true apply to every vertices
+    weight_constraints::Ranges _fixed_ranges;
     bool _flood;
-
     bool _extra_links;
-
     float _radius_extra_links;
-
-    /// Try to maintain the maximum number of influences below (0 = we don't care)
     int _max_influences;
-
     std::vector<bool> _locked_joints;
+    BrushWeightSnapshot _snapshot;
+    BrushWeightSnapshot::Rows _original_weights;
+    BrushWeightSnapshot::Rows _result_weights;
+    bool _has_result;
 };
-
-}// END skin_brush Namespace ========================================
-
-
+} // namespace skin_brush

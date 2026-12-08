@@ -3,7 +3,10 @@ from SkinningTools.Maya import api, interface
 from SkinningTools.UI.qt_util import *
 from SkinningTools.UI.utils import *
 from SkinningTools.py23 import *
-from SkinningTools.UI.tabs.skinBrushes import rodPaintSmoothBrush, updateBrushCommand, _CTX, pathToSmoothBrushPlugin
+from SkinningTools.UI.tabs.skinBrushes import (
+    rodPaintSmoothBrush, updateBrushCommand, _CTX, pathToSmoothBrushPlugin,
+    BrushLimitSpin, installBrushReferenceMenu,
+)
 from functools import partial
 import os
 
@@ -160,6 +163,7 @@ class VertAndBoneFunction(QWidget):
             button.setIconSize(QSize(self.__IS, self.__IS))
 
         self._smthSpin.setFixedSize(int(50 * self.__scaleFactor), 23 if self.__IS < 13 else self.__IS + 10)
+        self._brushMaxSpin.setFixedSize(int(60 * self.__scaleFactor), 23 if self.__IS < 13 else self.__IS + 10)
         self._maxSpin.setFixedSize(int(40 * self.__scaleFactor), 23 if self.__IS < 13 else self.__IS + 10)
         self.shrinks_Btn.setIconSize(QSize(self.__IS, self.__IS))
         self.growsel_Btn.setIconSize(QSize(self.__IS, self.__IS))
@@ -175,6 +179,7 @@ class VertAndBoneFunction(QWidget):
         if self._Btn == {}:
             return
         self._smthSpin.setFixedSize(int(50 * self.__scaleFactor), 23 if self.__IS < 13 else self.__IS + 10)
+        self._brushMaxSpin.setFixedSize(int(60 * self.__scaleFactor), 23 if self.__IS < 13 else self.__IS + 10)
         self._maxSpin.setFixedSize(int(40 * self.__scaleFactor), 23 if self.__IS < 13 else self.__IS + 10)
 
     # ------------------------------- button creation -------------------------------
@@ -221,15 +226,16 @@ class VertAndBoneFunction(QWidget):
 
         smthBrs_Lay = QWidget()
         smthBrs_Lay.setLayout(nullHBoxLayout())
-        self._Btn["initSmt_Btn"] = svgButton("BP", _svgPath("Empty"), size=self.__IS, toolTipInfo="smoothBrush")
-        self._Btn["initSmt_Btn"].setMaximumWidth(35)
         self._Btn["smthBrs_Btn"] = svgButton("smooth", _svgPath("brush"), size=self.__IS, toolTipInfo="smoothBrush")
         self._smthSpin = QDoubleSpinBox()
         self._smthSpin.setFixedSize(int(50 * self.__scaleFactor), self.__IS)
         self._smthSpin.setEnabled(False)
         self._smthSpin.setSingleStep(.05)
         self._smthSpin.setWhatsThis("smoothBrush")
-        smthBrs_Lay.attached = [self._Btn["initSmt_Btn"], self._Btn["smthBrs_Btn"], self._smthSpin]
+        self._brushMaxSpin = BrushLimitSpin(smthBrs_Lay)
+        self._brushMaxSpin.setFixedSize(int(60 * self.__scaleFactor), self.__IS)
+        self._brushMaxSpin.setWhatsThis("smoothBrush")
+        smthBrs_Lay.attached = [self._Btn["smthBrs_Btn"], self._smthSpin, self._brushMaxSpin]
         for w in smthBrs_Lay.attached:
             w.grp = smthBrs_Lay
             smthBrs_Lay.layout().addWidget(w)
@@ -317,12 +323,14 @@ class VertAndBoneFunction(QWidget):
         addChecks(self, self._Btn["unifyBn_Btn"], ["query"]                       , ["query"]) 
         addChecks(self, self._Btn["onlySel_Btn"], ["invert"]                      , ["invert"]) 
         addChecks(self, self._Btn["BindFix_Btn"], ["model only", "in Pose"]       , ["model only", "in Pose"]) 
-        addChecks(self, self._Btn["smthBrs_Btn"], ["relax", "volume"]             , ["relax", "volume"])     
+        addChecks(self, self._Btn["smthBrs_Btn"], ["relax", "volume"], ["relax", "volume"])
+        installBrushReferenceMenu(self._Btn["smthBrs_Btn"])
 
         # -- singal connections
         self._Btn["smthBrs_Btn"].checks["relax"].stateChanged.connect(partial(self._updateBrush_func, self._Btn["smthBrs_Btn"]))
         # self._Btn["onlySel_Btn"].checks["invert"].stateChanged.connect( partial( self._pruneOption, self._Btn["onlySel_Btn"] ) )
         self._Btn["smthBrs_Btn"].checks["volume"].stateChanged.connect(self._smthSpin.setEnabled)
+        self._Btn["smthBrs_Btn"].checks["volume"].stateChanged.connect(partial(self._updateBrush_func, self._Btn["smthBrs_Btn"]))
 
         self._Btn["trsfrSK_Btn"].clicked.connect(partial(self._trsfrSK_func, self._Btn["trsfrSK_Btn"], False))
         self._Btn["trsfrPS_Btn"].clicked.connect(partial(self._trsfrSK_func, self._Btn["trsfrPS_Btn"], True))
@@ -357,7 +365,6 @@ class VertAndBoneFunction(QWidget):
         self._Btn["frzBone_Btn"].clicked.connect(partial(interface.freezeJoint, self.progressBar))
         self._Btn["delBind_Btn"].clicked.connect(partial(interface.deleteBindPoses, self.progressBar))
 
-        self._Btn["initSmt_Btn"].clicked.connect(interface.initBpBrush)
         self._Btn["SurfPin_Btn"].clicked.connect(interface.pinToSurface)
         self._Btn["storsel_Btn"].clicked.connect(self._storesel_func)
 
@@ -365,9 +372,9 @@ class VertAndBoneFunction(QWidget):
         self.growsel_Btn.clicked.connect(self._growsel_func)
 
         self._smthSpin.valueChanged.connect(partial(self._updateBrush_func, self._Btn["smthBrs_Btn"]))
+        self._brushMaxSpin.valueChanged.connect(partial(self._updateBrush_func, self._Btn["smthBrs_Btn"]))
 
-        for w in [self._Btn["initSmt_Btn"], self._Btn["storsel_Btn"]]:
-            w.setStyleSheet("QPushButton { text-align: center; background-color: qlineargradient(spread:pad, x1:0, y1:0, x2:1, y2:0, stop:0 #595959, stop:1 #444444); }")
+        self._Btn["storsel_Btn"].setStyleSheet("QPushButton { text-align: center; background-color: qlineargradient(spread:pad, x1:0, y1:0, x2:1, y2:0, stop:0 #595959, stop:1 #444444); }")
 
     # -------------------------------  convenience functions for grouped layouts -------------------------------
     def getButtonSetup(self, btn):

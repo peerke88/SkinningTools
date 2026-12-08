@@ -1,4 +1,9 @@
 ﻿#include "sbr_utils.hpp"
+#include "sbr_profile.hpp"
+#include "data/brush_region.hpp"
+#include "toolbox_maya/data/skin_output.hpp"
+#include <stdexcept>
+#include <unordered_set>
 
 #include <toolbox_maya/utils/maya_attributes.hpp>
 #include <toolbox_maya/utils/maya_error.hpp>
@@ -149,29 +154,13 @@ std::vector<int> grow_selection(const std::vector<int>& selection,
                                 const tbx_mesh::First_ring_it& connectivity,
                                 int level)
 {
-    std::vector<int> new_selection = selection;
-    std::vector<int> new_vertices;
-
-    for(int l = 0; l < level; ++l){
-        new_vertices.clear();
-        for (unsigned i = 0; i < new_selection.size(); ++i)
-        {
-            unsigned v_idx = new_selection[i];
-            for(int index_neigh : connectivity.first_ring_at(v_idx))
-            {
-                if( !tbx::exists(new_vertices, index_neigh) &&
-                    !tbx::exists(new_selection, index_neigh) )
-                {
-                    new_vertices.push_back( index_neigh );
-                }
-            }
-        }
-
-        for( int idx : new_vertices)
-            new_selection.push_back( idx );
-    }
-
-    tbx_assert( !has_duplicates(new_selection) );
+    profile::Stage stage("region.grow");
+    profile::add("grow_levels_requested", level);
+    auto new_selection = region::expand(selection, connectivity.nb_vertices(), level,
+        [&](int v) -> const std::vector<tbx_mesh::Vert_idx>& {
+            return connectivity.first_ring_at(v);
+        });
+    profile::add("grown_region_vertices", new_selection.size());
     return new_selection;
 }
 
@@ -181,7 +170,7 @@ void get_maya_selection(std::vector<int>& vertex_list,
                         MObject skin_cluster)
 {
     MObject mesh_shape;
-    if( !find_dfm_output_deformed_mesh(skin_cluster, mesh_shape) ){
+    if( !resolve_skin_output(skin_cluster, mesh_shape) ){
         mayaAbort("Can't find output mesh");
     }
 
@@ -203,6 +192,7 @@ void build_selection(
         MObject skin_cluster,
         const std::vector<Brush>& brush_mask)
 {
+    profile::Stage stage("region.build_selection");
     //NOTE: for now we ignore brush weight values
 
     vertex_list.clear();
@@ -216,14 +206,9 @@ void build_selection(
         get_maya_selection(vertex_list, skin_cluster);
     }
 
-    tbx_assert( !has_duplicates(vertex_list) );
-
-    Node_swe_cache* cache = nullptr;
-    if( (cache = find_cache(skin_cluster, false)) )
-    {
-        auto vert_list = grow_selection(vertex_list, cache->get_mesh()->topo().first_ring(), 30 );
-        skin_weights::get_subset_through_mplug( skin_cluster, vert_list, cache->get_skeleton()->_weights);
-    }
+    // No cache lookup or skin weight read here. The caller determines the final
+    // write set (including extra links), then reads only the solver dependencies.
+    profile::set("initial_selection_vertices", vertex_list.size());
 
 }
 

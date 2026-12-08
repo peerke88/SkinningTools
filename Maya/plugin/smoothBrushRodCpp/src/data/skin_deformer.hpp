@@ -43,7 +43,8 @@ public:
 
     // -------------------------------------------------------------------------
 
-    Skin_deformer(const Maya_skeleton& skel, const Maya_mesh& mesh)
+    Skin_deformer(const Maya_skeleton& skel, const Maya_mesh& mesh,
+                  bool reference_only = false)
         : _dirty(true)
         , _mesh( mesh )
     {
@@ -66,10 +67,14 @@ public:
             // Ulj = (W_p(j) . L_j)^-1 . W_j
             // http://rodolphe-vaillant.fr/?e=77
             _user_local[bone_id] = tbx::Transfo::identity();
-            if( parent_id != -1)
-                _user_local[bone_id] = (skel.get_joint_transfo(parent_id) * bind_local).fast_inverse() * skel.get_joint_transfo(bone_id);
-            else
-                _user_local[bone_id] = bind_local.fast_inverse() * skel.get_joint_transfo(bone_id);
+            // Example poses are defined relative to the reconstructed bind
+            // reference. Never sample the currently animated rig for them.
+            if (!reference_only) {
+                if( parent_id != -1)
+                    _user_local[bone_id] = (skel.get_joint_transfo(parent_id) * bind_local).fast_inverse() * skel.get_joint_transfo(bone_id);
+                else
+                    _user_local[bone_id] = bind_local.fast_inverse() * skel.get_joint_transfo(bone_id);
+            }
 
             _bind_pose[bone_id] = skel.get_bind_global(bone_id);
             _sons[bone_id] = skel.children(bone_id);
